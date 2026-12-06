@@ -54,6 +54,37 @@ jobs:
           open(p, "w", encoding="utf-8").write(s)
           '
 
+          # Обходим баг оптимизатора CopyPropagation в Swift 6.3.3 на PeerEmojiStatus в GGMiniChatPreviewItem.swift
+          python3 -c '
+          p = "Ghostgram/GGSettingsUI/Sources/Items/GGMiniChatPreviewItem.swift"
+          s = open(p, "r", encoding="utf-8").read()
+          old_block = """                if case .account = header.peer, let peer = item.accountPeer, !ggMiniChatHidesEmojiStatus() {
+                    if let emojiStatus = peer.emojiStatus {
+                        headerStatusIcon = (.animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: theme.list.mediaPlaceholderColor, themeColor: theme.list.itemAccentColor, loopMode: .count(2)), emojiStatus.color.flatMap { UIColor(rgb: UInt32(bitPattern: $0)) })
+                    } else if peer.isPremium && !PremiumConfiguration.with(appConfiguration: item.context.currentAppConfiguration.with { $0 }).isPremiumDisabled {
+                        headerStatusIcon = (.premium(color: theme.list.itemAccentColor), nil)
+                    }
+                }"""
+          new_block = """                if case .account = header.peer, let peer = item.accountPeer, !ggMiniChatHidesEmojiStatus() {
+                    headerStatusIcon = ggResolveMiniChatHeaderStatusIcon(peer: peer, context: item.context, theme: theme)
+                }"""
+          helper = """
+          @inline(never)
+          private func ggResolveMiniChatHeaderStatusIcon(peer: EnginePeer, context: AccountContext, theme: PresentationTheme) -> (content: EmojiStatusComponent.Content, particleColor: UIColor?)? {
+              if let emojiStatus = peer.emojiStatus {
+                  return (.animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: theme.list.mediaPlaceholderColor, themeColor: theme.list.itemAccentColor, loopMode: .count(2)), emojiStatus.color.flatMap { UIColor(rgb: UInt32(bitPattern: $0)) })
+              } else if peer.isPremium && !PremiumConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 }).isPremiumDisabled {
+                  return (.premium(color: theme.list.itemAccentColor), nil)
+              }
+              return nil
+          }
+          """
+          if old_block in s:
+              s = s.replace(old_block, new_block) + "\n" + helper
+              open(p, "w", encoding="utf-8").write(s)
+              print("Patched GGMiniChatPreviewItem.swift successfully")
+          '
+
           # Генерируем временный ключ и продлеваем фейковые profiles до 2030 года
           openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/fake_key.pem -out /tmp/fake_cert.pem -days 3650 -subj "/CN=Fake"
           python3 -c '
