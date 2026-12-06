@@ -60,9 +60,12 @@ jobs:
           python3 -c '
           p = "Ghostgram/GGSettingsUI/Sources/Items/GGMiniChatPreviewItem.swift"
           s = open(p, "r", encoding="utf-8").read()
-          target = "if let emojiStatus = peer.emojiStatus {"
-          assert s.count(target) == 1, f"Expected 1 occurrence, got {s.count(target)}"
-          s = s.replace(target, "if let resolvedEmojiIcon = ggExtractPeerEmojiStatusIcon(peer: peer, theme: theme) { headerStatusIcon = resolvedEmojiIcon } else if false {")
+          target_if = "if let emojiStatus = peer.emojiStatus {"
+          target_body = "headerStatusIcon = (.animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: theme.list.mediaPlaceholderColor, themeColor: theme.list.itemAccentColor, loopMode: .count(2)), emojiStatus.color.flatMap { UIColor(rgb: UInt32(bitPattern: $0)) })"
+          assert s.count(target_if) == 1, f"Expected 1 target_if, got {s.count(target_if)}"
+          assert s.count(target_body) == 1, f"Expected 1 target_body, got {s.count(target_body)}"
+          s = s.replace(target_if, "if let resolvedEmojiIcon = ggExtractPeerEmojiStatusIcon(peer: peer, theme: theme) { headerStatusIcon = resolvedEmojiIcon } else if false {")
+          s = s.replace(target_body, "// patched out")
           helper = """
           @inline(never)
           private func ggExtractPeerEmojiStatusIcon(peer: EnginePeer, theme: PresentationTheme) -> (content: EmojiStatusComponent.Content, particleColor: UIColor?)? {
@@ -119,3 +122,4 @@ jobs:
         with:
           name: Telegram-IPA
           path: /Users/Shared/telegram-ios/build/artifacts/Telegram.ipa
+
