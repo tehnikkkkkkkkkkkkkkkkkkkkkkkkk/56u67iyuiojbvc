@@ -42,32 +42,31 @@ jobs:
           BAZEL_USER_ROOT="/private/var/tmp/_bazel_containerhost"
           cd $SOURCE_DIR
 
-          # Подставляем установленную версию Xcode
+          # 1. Подставляем установленную версию Xcode
           XCODE_ACTUAL=$(xcodebuild -version | grep "Xcode" | awk '{print $2}')
           python3 -c "import json; d=json.load(open('versions.json')); d['xcode']='$XCODE_ACTUAL'; json.dump(d, open('versions.json','w'), indent=2)"
 
-          # Убираем вызов API из iOS 27.1 SDK (reservedRegions), которого нет в Xcode 26.6
+          # 2. Убираем вызов API из iOS 27.1 SDK (reservedRegions), которого нет в Xcode 26.6
           python3 -c '
           p = "submodules/Display/Source/WindowContent.swift"
           s = open(p, "r", encoding="utf-8").read()
+          assert "reservedRegions" in s, "reservedRegions not found"
           s = s.replace("return self.eventView.reservedRegions(kind: .division).first(where: \\.isActive)?.frame", "return nil")
           open(p, "w", encoding="utf-8").write(s)
+          print("PATCH 1 OK: WindowContent.swift")
           '
 
-          # Обходим баг оптимизатора CopyPropagation в Swift 6.3.3 на PeerEmojiStatus в GGMiniChatPreviewItem.swift
+          # 3. Обходим баг оптимизатора Swift 6.3.3 на PeerEmojiStatus в GGMiniChatPreviewItem.swift
           python3 -c '
+          import re
           p = "Ghostgram/GGSettingsUI/Sources/Items/GGMiniChatPreviewItem.swift"
           s = open(p, "r", encoding="utf-8").read()
-          old_block = """                if case .account = header.peer, let peer = item.accountPeer, !ggMiniChatHidesEmojiStatus() {
-                    if let emojiStatus = peer.emojiStatus {
-                        headerStatusIcon = (.animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: theme.list.mediaPlaceholderColor, themeColor: theme.list.itemAccentColor, loopMode: .count(2)), emojiStatus.color.flatMap { UIColor(rgb: UInt32(bitPattern: $0)) })
-                    } else if peer.isPremium && !PremiumConfiguration.with(appConfiguration: item.context.currentAppConfiguration.with { $0 }).isPremiumDisabled {
-                        headerStatusIcon = (.premium(color: theme.list.itemAccentColor), nil)
-                    }
-                }"""
-          new_block = """                if case .account = header.peer, let peer = item.accountPeer, !ggMiniChatHidesEmojiStatus() {
-                    headerStatusIcon = ggResolveMiniChatHeaderStatusIcon(peer: peer, context: item.context, theme: theme)
-                }"""
+          pattern = r"if case \.account = header\.peer, let peer = item\.accountPeer, !ggMiniChatHidesEmojiStatus\(\) \{.*?\n\s*\}"
+          replacement = """if case .account = header.peer, let peer = item.accountPeer, !ggMiniChatHidesEmojiStatus() {
+                              headerStatusIcon = ggResolveMiniChatHeaderStatusIcon(peer: peer, context: item.context, theme: theme)
+                          }"""
+          new_s, count = re.subn(pattern, replacement, s, count=1, flags=re.DOTALL)
+          assert count == 1, f"Failed to patch GGMiniChatPreviewItem.swift, count={count}"
           helper = """
           @inline(never)
           private func ggResolveMiniChatHeaderStatusIcon(peer: EnginePeer, context: AccountContext, theme: PresentationTheme) -> (content: EmojiStatusComponent.Content, particleColor: UIColor?)? {
@@ -79,13 +78,11 @@ jobs:
               return nil
           }
           """
-          if old_block in s:
-              s = s.replace(old_block, new_block) + "\n" + helper
-              open(p, "w", encoding="utf-8").write(s)
-              print("Patched GGMiniChatPreviewItem.swift successfully")
+          open(p, "w", encoding="utf-8").write(new_s + "\n" + helper)
+          print("PATCH 2 OK: GGMiniChatPreviewItem.swift")
           '
 
-          # Генерируем временный ключ и продлеваем фейковые profiles до 2030 года
+          # 4. Генерируем временный ключ и продлеваем фейковые profiles до 2030 года
           openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/fake_key.pem -out /tmp/fake_cert.pem -days 3650 -subj "/CN=Fake"
           python3 -c '
           import glob, subprocess, os, re
