@@ -1,3 +1,4 @@
+
 name: CI
 
 on:
@@ -7,119 +8,250 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
 
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
-          submodules: 'recursive'
-          fetch-depth: '0'
+          submodules: recursive
+          fetch-depth: 0
 
-      - name: Set active Xcode path
+      - name: Select and verify pinned toolchain
+        shell: bash
         run: |
-          LATEST_XCODE=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1)
-          if [ -n "$LATEST_XCODE" ]; then
-            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
-            echo "Selected $LATEST_XCODE"
-          else
-            LATEST_ANY=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
-            sudo xcode-select -s "$LATEST_ANY/Contents/Developer"
-            echo "Selected $LATEST_ANY"
+          set -euo pipefail
+
+          EXPECTED_XCODE="$(python3 -c 'import json; print(json.load(open("versions.json"))["xcode"])')"
+          EXPECTED_DEPLOY_XCODE="$(python3 -c 'import json; print(json.load(open("versions.json"))["deploy_xcode"])')"
+          EXPECTED_MACOS="$(python3 -c 'import json; print(json.load(open("versions.json"))["macos"])')"
+
+          if [[ "$EXPECTED_XCODE" != "$EXPECTED_DEPLOY_XCODE" ]]; then
+            echo "::error::versions.json has different xcode and deploy_xcode values"
+            exit 1
           fi
+
+          XCODE_APP="/Applications/Xcode_${EXPECTED_XCODE}.app"
+          if [[ ! -d "$XCODE_APP" ]]; then
+            echo "::error::Required Xcode not found: $XCODE_APP"
+            ls -1 /Applications/Xcode*.app 2>/dev/null || true
+            exit 1
+          fi
+
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+
+          ACTUAL_XCODE="$(xcodebuild -version | awk '/^Xcode / { print $2; exit }')"
+          ACTUAL_MACOS="$(sw_vers -productVersion | cut -d. -f1)"
+          ACTUAL_IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-version)"
+
+          echo "Expected Xcode: $EXPECTED_XCODE"
+          echo "Actual Xcode:   $ACTUAL_XCODE"
+          echo "Expected macOS: $EXPECTED_MACOS"
+          echo "Actual macOS:   $ACTUAL_MACOS"
+          echo "iOS SDK:        $ACTUAL_IOS_SDK"
           xcodebuild -version
+          xcrun swiftc --version
+
+          if [[ "$ACTUAL_XCODE" != "$EXPECTED_XCODE" ]]; then
+            echo "::error::Expected Xcode $EXPECTED_XCODE, got $ACTUAL_XCODE"
+            exit 1
+          fi
+
+          if [[ "$ACTUAL_MACOS" != "$EXPECTED_MACOS" ]]; then
+            echo "::error::Expected macOS major version $EXPECTED_MACOS, got $ACTUAL_MACOS"
+            exit 1
+          fi
+
+          if [[ "$ACTUAL_IOS_SDK" != "$EXPECTED_XCODE" ]]; then
+            echo "::error::Expected iOS SDK $EXPECTED_XCODE, got $ACTUAL_IOS_SDK"
+            exit 1
+          fi
+
+          OPENSSL3_BIN="/opt/homebrew/opt/openssl@3/bin"
+          if [[ ! -x "$OPENSSL3_BIN/openssl" ]]; then
+            echo "::error::OpenSSL 3 executable not found"
+            exit 1
+          fi
+
+          OPENSSL3_VERSION="$("$OPENSSL3_BIN/openssl" version)"
+          echo "Pinned OpenSSL: $OPENSSL3_VERSION"
+
+          case "$OPENSSL3_VERSION" in
+            "OpenSSL 3."*) ;;
+            *)
+              echo "::error::Expected OpenSSL 3"
+              exit 1
+              ;;
+          esac
+
+      - name: Restore Bazel disk cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/bazel-disk-cache
+          key: bazel-macos27-xcode27.1-${{ hashFiles('MODULE.bazel.lock', 'versions.json', '.bazelrc') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            bazel-macos27-xcode27.1-${{ hashFiles('MODULE.bazel.lock', 'versions.json', '.bazelrc') }}-
 
       - name: Create canonical source directory
+        shell: bash
         run: |
-          set -x
+          set -euo pipefail
           sudo mkdir -p /Users/Shared
-          cp -R $GITHUB_WORKSPACE /Users/Shared/
-          mv /Users/Shared/$(basename $GITHUB_WORKSPACE) /Users/Shared/telegram-ios
+          cp -R "$GITHUB_WORKSPACE" /Users/Shared/
+          mv "/Users/Shared/$(basename "$GITHUB_WORKSPACE")" /Users/Shared/telegram-ios
 
       - name: Build the App
+        shell: bash
         run: |
+          set -euo pipefail
           set -x
-          SOURCE_DIR=/Users/Shared/telegram-ios
-          BAZEL_USER_ROOT="/private/var/tmp/_bazel_containerhost"
-          cd $SOURCE_DIR
 
-          # 1. Подставляем установленную версию Xcode
-          XCODE_ACTUAL=$(xcodebuild -version | grep "Xcode" | awk '{print $2}')
-          python3 -c "import json; d=json.load(open('versions.json')); d['xcode']='$XCODE_ACTUAL'; json.dump(d, open('versions.json','w'), indent=2)"
+          SOURCE_DIR="/Users/Shared/telegram-ios"
+          BAZEL_USER_ROOT="$RUNNER_TEMP/bazel-user-root"
+          BAZEL_DISK_CACHE="$RUNNER_TEMP/bazel-disk-cache"
+          OUTPUT_PATH="$SOURCE_DIR/build/artifacts"
 
-          # 2. Убираем вызов API из iOS 27.1 SDK (reservedRegions), которого нет в Xcode 26.6
-          python3 -c '
-          p = "submodules/Display/Source/WindowContent.swift"
-          s = open(p, "r", encoding="utf-8").read()
-          assert "reservedRegions" in s, "reservedRegions not found"
-          s = s.replace("return self.eventView.reservedRegions(kind: .division).first(where: \\.isActive)?.frame", "return nil")
-          open(p, "w", encoding="utf-8").write(s)
-          print("PATCH 1 OK: WindowContent.swift")
-          '
+          cd "$SOURCE_DIR"
+          mkdir -p "$BAZEL_USER_ROOT" "$BAZEL_DISK_CACHE"
 
-          # 3. Точечно обходим баг оптимизатора Swift 6.3.3 на peer.emojiStatus в GGMiniChatPreviewItem.swift
-          python3 -c '
-          p = "Ghostgram/GGSettingsUI/Sources/Items/GGMiniChatPreviewItem.swift"
-          s = open(p, "r", encoding="utf-8").read()
-          target_if = "if let emojiStatus = peer.emojiStatus {"
-          target_body = "headerStatusIcon = (.animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: theme.list.mediaPlaceholderColor, themeColor: theme.list.itemAccentColor, loopMode: .count(2)), emojiStatus.color.flatMap { UIColor(rgb: UInt32(bitPattern: $0)) })"
-          assert s.count(target_if) == 1, f"Expected 1 target_if, got {s.count(target_if)}"
-          assert s.count(target_body) == 1, f"Expected 1 target_body, got {s.count(target_body)}"
-          s = s.replace(target_if, "if let resolvedEmojiIcon = ggExtractPeerEmojiStatusIcon(peer: peer, theme: theme) { headerStatusIcon = resolvedEmojiIcon } else if false {")
-          s = s.replace(target_body, "// patched out")
-          helper = """
-          @inline(never)
-          private func ggExtractPeerEmojiStatusIcon(peer: EnginePeer, theme: PresentationTheme) -> (content: EmojiStatusComponent.Content, particleColor: UIColor?)? {
-              guard let emojiStatus = peer.emojiStatus else {
-                  return nil
-              }
-              return (.animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 32.0, height: 32.0), placeholderColor: theme.list.mediaPlaceholderColor, themeColor: theme.list.itemAccentColor, loopMode: .count(2)), emojiStatus.color.flatMap { UIColor(rgb: UInt32(bitPattern: $0)) })
-          }
-          """
-          open(p, "w", encoding="utf-8").write(s + "\n" + helper)
-          print("PATCH 2 OK: GGMiniChatPreviewItem.swift")
-          '
+          export PATH="/opt/homebrew/opt/openssl@3/bin:$PATH"
 
-          # 4. Генерируем временный ключ и продлеваем фейковые profiles до 2030 года
-          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/fake_key.pem -out /tmp/fake_cert.pem -days 3650 -subj "/CN=Fake"
-          python3 -c '
-          import glob, subprocess, os, re
-          for prof in glob.glob("build-system/fake-codesigning/**/*.mobileprovision", recursive=True):
-              xml_file = prof + ".xml"
-              subprocess.run(["openssl", "smime", "-inform", "der", "-verify", "-noverify", "-in", prof, "-out", xml_file], check=True)
-              text = open(xml_file, "r", encoding="utf-8", errors="ignore").read()
-              text = re.sub(r"(<key>ExpirationDate</key>\s*<date>)202[0-9]-", r"\g<1>2030-", text)
-              open(xml_file, "w", encoding="utf-8").write(text)
-              subprocess.run(["openssl", "smime", "-sign", "-in", xml_file, "-out", prof, "-signer", "/tmp/fake_cert.pem", "-inkey", "/tmp/fake_key.pem", "-outform", "der", "-nodetach"], check=True)
+          openssl version
+          case "$(openssl version)" in
+            "OpenSSL 3."*) ;;
+            *)
+              echo "::error::Build step is not using OpenSSL 3"
+              exit 1
+              ;;
+          esac
+
+          # Keep fake signing material for subsequent AltStore re-signing.
+          # Do not patch application Swift source files.
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout /tmp/fake_key.pem \
+            -out /tmp/fake_cert.pem \
+            -days 3650 \
+            -subj "/CN=Fake"
+
+          python3 - <<'PY'
+          import glob
+          import os
+          import re
+          import subprocess
+
+          profiles = glob.glob(
+              "build-system/fake-codesigning/**/*.mobileprovision",
+              recursive=True,
+          )
+
+          if not profiles:
+              raise SystemExit("No provisioning profiles found")
+
+          for profile in profiles:
+              xml_file = profile + ".xml"
+
+              subprocess.run(
+                  [
+                      "openssl", "smime", "-inform", "der", "-verify",
+                      "-noverify", "-in", profile, "-out", xml_file,
+                  ],
+                  check=True,
+              )
+
+              with open(xml_file, "r", encoding="utf-8", errors="ignore") as file:
+                  profile_text = file.read()
+
+              profile_text, replacements = re.subn(
+                  r"(<key>ExpirationDate</key>\s*<date>)202[0-9]-",
+                  r"\g<1>2030-",
+                  profile_text,
+                  count=1,
+              )
+
+              if replacements != 1:
+                  raise SystemExit(
+                      f"Could not update ExpirationDate: {profile}"
+                  )
+
+              with open(xml_file, "w", encoding="utf-8") as file:
+                  file.write(profile_text)
+
+              subprocess.run(
+                  [
+                      "openssl", "smime", "-sign",
+                      "-in", xml_file,
+                      "-out", profile,
+                      "-signer", "/tmp/fake_cert.pem",
+                      "-inkey", "/tmp/fake_key.pem",
+                      "-outform", "der",
+                      "-nodetach",
+                  ],
+                  check=True,
+              )
+
               os.remove(xml_file)
-          '
+          PY
 
           BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
-          export APP_VERSION=$(cat versions.json | python3 -c 'import json,sys;obj=json.load(sys.stdin);print(obj["app"]);')
-          export COMMIT_COUNT=$(git rev-list --count HEAD)
-          export COMMIT_COUNT="$(($COMMIT_COUNT+$BUILD_NUMBER_OFFSET))"
-          export BUILD_NUMBER="$COMMIT_COUNT"
-          echo "BUILD_NUMBER=$BUILD_NUMBER" >> $GITHUB_ENV
-          echo "APP_VERSION=$APP_VERSION" >> $GITHUB_ENV
 
-          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          if ! [[ "$BUILD_NUMBER_OFFSET" =~ ^-?[0-9]+$ ]]; then
+            echo "::error::build_number_offset must contain an integer"
+            exit 1
+          fi
+
+          APP_VERSION="$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')"
+          COMMIT_COUNT="$(git rev-list --count HEAD)"
+          BUILD_NUMBER="$((COMMIT_COUNT + BUILD_NUMBER_OFFSET))"
+
+          export APP_VERSION
+          export BUILD_NUMBER
+
+          echo "APP_VERSION=$APP_VERSION"
+          echo "BUILD_NUMBER=$BUILD_NUMBER"
+
+          python3 build-system/Make/ImportCertificates.py \
+            --path build-system/fake-codesigning/certs
+
+          # Preflight: compile the exact module that failed previously.
           python3 -u build-system/Make/Make.py \
             --bazelUserRoot="$BAZEL_USER_ROOT" \
+            --cacheDir="$BAZEL_DISK_CACHE" \
             build \
             --configurationPath="build-system/appstore-configuration.json" \
             --codesigningInformationPath=build-system/fake-codesigning \
             --configuration=release_arm64 \
-            --buildNumber="$BUILD_NUMBER"
+            --buildNumber="$BUILD_NUMBER" \
+            --target=//Ghostgram/GGSettingsUI:GGSettingsUI
 
-          OUTPUT_PATH="build/artifacts"
+          # Full application build.
           rm -rf "$OUTPUT_PATH"
           mkdir -p "$OUTPUT_PATH"
-          for f in bazel-out/applebin_ios-ios_arm*-opt-ST-*/bin/Telegram/Telegram.ipa; do
-            cp "$f" $OUTPUT_PATH/
-          done
 
-      - name: Upload IPA to Artifacts
+          python3 -u build-system/Make/Make.py \
+            --bazelUserRoot="$BAZEL_USER_ROOT" \
+            --cacheDir="$BAZEL_DISK_CACHE" \
+            build \
+            --configurationPath="build-system/appstore-configuration.json" \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration=release_arm64 \
+            --buildNumber="$BUILD_NUMBER" \
+            --outputBuildArtifactsPath="$OUTPUT_PATH"
+
+          if [[ ! -s "$OUTPUT_PATH/Telegram.ipa" ]]; then
+            echo "::error::Telegram.ipa was not generated"
+            exit 1
+          fi
+
+      - name: Save Bazel disk cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/bazel-disk-cache
+          key: bazel-macos27-xcode27.1-${{ hashFiles('MODULE.bazel.lock', 'versions.json', '.bazelrc') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
           name: Telegram-IPA
           path: /Users/Shared/telegram-ios/build/artifacts/Telegram.ipa
-
+          if-no-files-found: error
