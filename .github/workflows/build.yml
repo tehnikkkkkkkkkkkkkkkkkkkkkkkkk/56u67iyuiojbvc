@@ -46,6 +46,14 @@ jobs:
           XCODE_ACTUAL=$(xcodebuild -version | grep "Xcode" | awk '{print $2}')
           python3 -c "import json; d=json.load(open('versions.json')); d['xcode']='$XCODE_ACTUAL'; json.dump(d, open('versions.json','w'), indent=2)"
 
+          # Убираем вызов API из iOS 27.1 SDK (reservedRegions), которого нет в Xcode 26.6
+          python3 -c '
+          p = "submodules/Display/Source/WindowContent.swift"
+          s = open(p, "r", encoding="utf-8").read()
+          s = s.replace("return self.eventView.reservedRegions(kind: .division).first(where: \\.isActive)?.frame", "return nil")
+          open(p, "w", encoding="utf-8").write(s)
+          '
+
           # Генерируем временный ключ и продлеваем фейковые profiles до 2030 года
           openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/fake_key.pem -out /tmp/fake_cert.pem -days 3650 -subj "/CN=Fake"
           python3 -c '
