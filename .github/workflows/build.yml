@@ -43,29 +43,20 @@ jobs:
           cd $SOURCE_DIR
 
           # Подставляем установленную версию Xcode
-          XCODE_ACTUAL=$(xcodebuild -version | head -n 1 | awk '{print $2}')
+          XCODE_ACTUAL=$(xcodebuild -version | grep "Xcode" | awk '{print $2}')
           python3 -c "import json; d=json.load(open('versions.json')); d['xcode']='$XCODE_ACTUAL'; json.dump(d, open('versions.json','w'), indent=2)"
 
-          # Перевыпускаем и переподписываем фейковые profiles с датой до 2030 года
+          # Генерируем временный ключ и продлеваем фейковые profiles до 2030 года
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout /tmp/fake_key.pem -out /tmp/fake_cert.pem -days 3650 -subj "/CN=Fake"
           python3 -c '
-          import glob, subprocess, tempfile, os
-
-          p12 = glob.glob("build-system/fake-codesigning/certs/*.p12")[0]
-          pem = tempfile.NamedTemporaryFile(delete=False, suffix=".pem").name
-          # Пробуем пустой пароль, если не подойдёт — пароль "1" или стандартные
-          for pw in ["", "1", "1234", "password", "telegram"]:
-              res = subprocess.run(["openssl", "pkcs12", "-in", p12, "-out", pem, "-nodes", "-passin", f"pass:{pw}"], capture_output=True)
-              if res.returncode == 0:
-                  break
-
+          import glob, subprocess, os, re
           for prof in glob.glob("build-system/fake-codesigning/**/*.mobileprovision", recursive=True):
               xml_file = prof + ".xml"
               subprocess.run(["openssl", "smime", "-inform", "der", "-verify", "-noverify", "-in", prof, "-out", xml_file], check=True)
               text = open(xml_file, "r", encoding="utf-8", errors="ignore").read()
-              import re
               text = re.sub(r"(<key>ExpirationDate</key>\s*<date>)202[0-9]-", r"\g<1>2030-", text)
               open(xml_file, "w", encoding="utf-8").write(text)
-              subprocess.run(["openssl", "smime", "-sign", "-in", xml_file, "-out", prof, "-signer", pem, "-inkey", pem, "-outform", "der", "-nodetach"], check=True)
+              subprocess.run(["openssl", "smime", "-sign", "-in", xml_file, "-out", prof, "-signer", "/tmp/fake_cert.pem", "-inkey", "/tmp/fake_key.pem", "-outform", "der", "-nodetach"], check=True)
               os.remove(xml_file)
           '
 
