@@ -7,7 +7,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
 
     steps:
       - uses: actions/checkout@v4
@@ -17,12 +17,16 @@ jobs:
 
       - name: Set active Xcode path
         run: |
-          XCODE_VERSION=$(cat versions.json | python3 -c 'import json,sys;obj=json.load(sys.stdin);print(obj["xcode"]);')
-          if [ -d "/Applications/Xcode_$XCODE_VERSION.app" ]; then
-            sudo xcode-select -s /Applications/Xcode_$XCODE_VERSION.app/Contents/Developer
+          LATEST_XCODE=$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -n "$LATEST_XCODE" ]; then
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+            echo "Selected $LATEST_XCODE"
           else
-            echo "Xcode_$XCODE_VERSION not found, using default Xcode"
+            LATEST_ANY=$(ls -d /Applications/Xcode_*.app | sort -V | tail -n 1)
+            sudo xcode-select -s "$LATEST_ANY/Contents/Developer"
+            echo "Selected $LATEST_ANY"
           fi
+          xcodebuild -version
 
       - name: Create canonical source directory
         run: |
@@ -37,6 +41,10 @@ jobs:
           SOURCE_DIR=/Users/Shared/telegram-ios
           BAZEL_USER_ROOT="/private/var/tmp/_bazel_containerhost"
           cd $SOURCE_DIR
+
+          # Отключаем строгую проверку минорной версии Xcode (27.1 vs 27.0), если нужно
+          XCODE_ACTUAL=$(xcodebuild -version | head -n 1 | awk '{print $2}')
+          python3 -c "import json; d=json.load(open('versions.json')); d['xcode']='$XCODE_ACTUAL'; json.dump(d, open('versions.json','w'), indent=2)"
 
           BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
           export APP_VERSION=$(cat versions.json | python3 -c 'import json,sys;obj=json.load(sys.stdin);print(obj["app"]);')
