@@ -42,9 +42,18 @@ jobs:
           BAZEL_USER_ROOT="/private/var/tmp/_bazel_containerhost"
           cd $SOURCE_DIR
 
-          # Отключаем строгую проверку минорной версии Xcode (27.1 vs 27.0), если нужно
+          # Подставляем установленную версию Xcode
           XCODE_ACTUAL=$(xcodebuild -version | head -n 1 | awk '{print $2}')
           python3 -c "import json; d=json.load(open('versions.json')); d['xcode']='$XCODE_ACTUAL'; json.dump(d, open('versions.json','w'), indent=2)"
+
+          # Продлеваем срок действия фейковых provisioning profiles до 2030 года
+          python3 -c '
+          import glob, re
+          for path in glob.glob("build-system/fake-codesigning/**/*.mobileprovision", recursive=True):
+              data = open(path, "rb").read()
+              data = re.sub(b"<key>ExpirationDate</key>\\s*<date>202[0-9]-", b"<key>ExpirationDate</key><date>2030-", data)
+              open(path, "wb").write(data)
+          '
 
           BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
           export APP_VERSION=$(cat versions.json | python3 -c 'import json,sys;obj=json.load(sys.stdin);print(obj["app"]);')
