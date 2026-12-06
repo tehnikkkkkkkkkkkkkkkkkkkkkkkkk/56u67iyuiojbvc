@@ -57,6 +57,14 @@ swift_library(
     ],
 )
 
+ios_build_test(
+    name = "GGSettingsUIIOSBuildTest",
+    minimum_os_version = "15.0",
+    targets = [
+        ":GGSettingsUI",
+    ],
+)
+
 # Demo registration: one row of every kind and every preview. Not linked into the normal launch;
 # see USAGE.md («Демо») for how the orchestrator enables it for a simulator check.
 swift_library(
