@@ -1,0 +1,240 @@
+name: CI
+
+on:
+  push:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: xcode-27
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Select and verify pinned toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          EXPECTED_XCODE="$(python3 -c 'import json; print(json.load(open("versions.json"))["xcode"])')"
+          EXPECTED_DEPLOY_XCODE="$(python3 -c 'import json; print(json.load(open("versions.json"))["deploy_xcode"])')"
+          EXPECTED_MACOS="$(python3 -c 'import json; print(json.load(open("versions.json"))["macos"])')"
+
+          if [[ "$EXPECTED_XCODE" != "$EXPECTED_DEPLOY_XCODE" ]]; then
+            echo "::error::versions.json has different xcode and deploy_xcode values"
+            exit 1
+          fi
+
+          XCODE_APP="/Applications/Xcode_${EXPECTED_XCODE}.app"
+          if [[ ! -d "$XCODE_APP" ]]; then
+            echo "::error::Required Xcode not found: $XCODE_APP"
+            ls -1 /Applications/Xcode*.app 2>/dev/null || true
+            exit 1
+          fi
+
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+
+          # Capture the complete output first. Do not stop xcodebuild's output
+          # early with awk/head: xcodebuild can crash with a Broken pipe (134).
+          XCODE_VERSION_OUTPUT="$(xcodebuild -version)"
+          ACTUAL_XCODE="$(awk '/^Xcode / { version = $2 } END { print version }' <<< "$XCODE_VERSION_OUTPUT")"
+          ACTUAL_MACOS="$(sw_vers -productVersion | cut -d. -f1)"
+          ACTUAL_IOS_SDK="$(xcrun --sdk iphoneos --show-sdk-version)"
+
+          echo "Expected Xcode: $EXPECTED_XCODE"
+          echo "Actual Xcode:   $ACTUAL_XCODE"
+          echo "Expected macOS: $EXPECTED_MACOS"
+          echo "Actual macOS:   $ACTUAL_MACOS"
+          echo "iOS SDK:        $ACTUAL_IOS_SDK"
+          printf '%s\n' "$XCODE_VERSION_OUTPUT"
+          xcrun swiftc --version
+
+          if [[ "$ACTUAL_XCODE" != "$EXPECTED_XCODE" ]]; then
+            echo "::error::Expected Xcode $EXPECTED_XCODE, got $ACTUAL_XCODE"
+            exit 1
+          fi
+
+          if [[ "$ACTUAL_MACOS" != "$EXPECTED_MACOS" ]]; then
+            echo "::error::Expected macOS major version $EXPECTED_MACOS, got $ACTUAL_MACOS"
+            exit 1
+          fi
+
+          if [[ "$ACTUAL_IOS_SDK" != "$EXPECTED_XCODE" ]]; then
+            echo "::error::Expected iOS SDK $EXPECTED_XCODE, got $ACTUAL_IOS_SDK"
+            exit 1
+          fi
+
+          OPENSSL3_BIN="/opt/homebrew/opt/openssl@3/bin"
+          if [[ ! -x "$OPENSSL3_BIN/openssl" ]]; then
+            echo "::error::OpenSSL 3 executable not found: $OPENSSL3_BIN/openssl"
+            exit 1
+          fi
+
+          OPENSSL3_VERSION="$("$OPENSSL3_BIN/openssl" version)"
+          echo "Pinned OpenSSL: $OPENSSL3_VERSION"
+          case "$OPENSSL3_VERSION" in
+            "OpenSSL 3."*) ;;
+            *)
+              echo "::error::Expected OpenSSL 3, got: $OPENSSL3_VERSION"
+              exit 1
+              ;;
+          esac
+
+      - name: Restore Bazel disk cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/bazel-disk-cache
+          key: bazel-macos27-xcode27.1-${{ hashFiles('MODULE.bazel.lock', 'versions.json', '.bazelrc') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            bazel-macos27-xcode27.1-${{ hashFiles('MODULE.bazel.lock', 'versions.json', '.bazelrc') }}-
+
+      - name: Create canonical source directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /Users/Shared
+          cp -R "$GITHUB_WORKSPACE" /Users/Shared/
+          mv "/Users/Shared/$(basename "$GITHUB_WORKSPACE")" /Users/Shared/telegram-ios
+
+      - name: Build the App
+        shell: bash
+        run: |
+          set -euo pipefail
+          set -x
+
+          SOURCE_DIR="/Users/Shared/telegram-ios"
+          BAZEL_USER_ROOT="$RUNNER_TEMP/bazel-user-root"
+          BAZEL_DISK_CACHE="$RUNNER_TEMP/bazel-disk-cache"
+          OUTPUT_PATH="$SOURCE_DIR/build/artifacts"
+
+          cd "$SOURCE_DIR"
+          mkdir -p "$BAZEL_USER_ROOT" "$BAZEL_DISK_CACHE"
+
+          export PATH="/opt/homebrew/opt/openssl@3/bin:$PATH"
+          openssl version
+          case "$(openssl version)" in
+            "OpenSSL 3."*) ;;
+            *)
+              echo "::error::Build step is not using OpenSSL 3"
+              exit 1
+              ;;
+          esac
+
+          # Keep the repository's fake signing material for the IPA that AltStore
+          # will re-sign with the user's Apple ID. Do not patch application Swift files.
+          openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout /tmp/fake_key.pem \
+            -out /tmp/fake_cert.pem \
+            -days 3650 \
+            -subj "/CN=Fake"
+
+          python3 - <<'PY'
+          import glob
+          import os
+          import re
+          import subprocess
+
+          profiles = glob.glob(
+              "build-system/fake-codesigning/**/*.mobileprovision",
+              recursive=True,
+          )
+
+          if not profiles:
+              raise SystemExit("No .mobileprovision files found in build-system/fake-codesigning")
+
+          for profile in profiles:
+              xml_file = profile + ".xml"
+              subprocess.run(
+                  [
+                      "openssl", "smime", "-inform", "der", "-verify",
+                      "-noverify", "-in", profile, "-out", xml_file,
+                  ],
+                  check=True,
+              )
+
+              with open(xml_file, "r", encoding="utf-8", errors="ignore") as file:
+                  profile_text = file.read()
+
+              profile_text, replacements = re.subn(
+                  r"(<key>ExpirationDate</key>\s*<date>)202[0-9]-",
+                  r"\g<1>2030-",
+                  profile_text,
+                  count=1,
+              )
+              if replacements != 1:
+                  raise SystemExit(
+                      f"Could not update ExpirationDate in provisioning profile: {profile}"
+                  )
+
+              with open(xml_file, "w", encoding="utf-8") as file:
+                  file.write(profile_text)
+
+              subprocess.run(
+                  [
+                      "openssl", "smime", "-sign",
+                      "-in", xml_file,
+                      "-out", profile,
+                      "-signer", "/tmp/fake_cert.pem",
+                      "-inkey", "/tmp/fake_key.pem",
+                      "-outform", "der",
+                      "-nodetach",
+                  ],
+                  check=True,
+              )
+              os.remove(xml_file)
+          PY
+
+          BUILD_NUMBER_OFFSET="$(cat build_number_offset)"
+          if ! [[ "$BUILD_NUMBER_OFFSET" =~ ^-?[0-9]+$ ]]; then
+            echo "::error::build_number_offset must contain an integer"
+            exit 1
+          fi
+
+          APP_VERSION="$(python3 -c 'import json; print(json.load(open("versions.json"))["app"])')"
+          COMMIT_COUNT="$(git rev-list --count HEAD)"
+          BUILD_NUMBER="$((COMMIT_COUNT + BUILD_NUMBER_OFFSET))"
+
+          export APP_VERSION
+          export BUILD_NUMBER
+          echo "APP_VERSION=$APP_VERSION"
+          echo "BUILD_NUMBER=$BUILD_NUMBER"
+
+          python3 build-system/Make/ImportCertificates.py \
+            --path build-system/fake-codesigning/certs
+
+          rm -rf "$OUTPUT_PATH"
+          mkdir -p "$OUTPUT_PATH"
+
+          python3 -u build-system/Make/Make.py \
+            --bazelUserRoot="$BAZEL_USER_ROOT" \
+            --cacheDir="$BAZEL_DISK_CACHE" \
+            build \
+            --configurationPath="build-system/appstore-configuration.json" \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration=release_arm64 \
+            --buildNumber="$BUILD_NUMBER" \
+            --outputBuildArtifactsPath="$OUTPUT_PATH"
+
+          if [[ ! -s "$OUTPUT_PATH/Telegram.ipa" ]]; then
+            echo "::error::Make.py completed but did not create Telegram.ipa at $OUTPUT_PATH"
+            exit 1
+          fi
+
+      - name: Save Bazel disk cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/bazel-disk-cache
+          key: bazel-macos27-xcode27.1-${{ hashFiles('MODULE.bazel.lock', 'versions.json', '.bazelrc') }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Telegram-IPA
+          path: /Users/Shared/telegram-ios/build/artifacts/Telegram.ipa
+          if-no-files-found: error
