@@ -1,3 +1,4 @@
+load("@rules_apple//apple:ios.bzl", "ios_build_test")
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library", "swift_test")
 
 # Ghostgram menu framework: the «Ghostgram» entry in Settings, root / categories / tabs generated from
