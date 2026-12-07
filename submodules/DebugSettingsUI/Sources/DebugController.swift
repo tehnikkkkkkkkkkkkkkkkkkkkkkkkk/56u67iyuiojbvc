@@ -1998,7 +1998,7 @@ private func debugControllerEntries(context: AccountContext?, sharedContext: Sha
         entries.append(.resetWebViewCache(presentationData.theme))
 
         entries.append(.disableVideoAspectScaling(experimentalSettings.disableVideoAspectScaling))
-        entries.append(.enableNetworkFramework(networkSettings?.useNetworkFramework ?? useBetaFeatures))
+        entries.append(.enableNetworkFramework(networkSettings?.useNetworkFramework ?? false))
         entries.append(.enableNetworkExperiments(networkSettings?.useExperimentalDownload ?? true))
         entries.append(.rustMTProtoEngine(networkEngineSettings.engine == .rust))
         if let context {
