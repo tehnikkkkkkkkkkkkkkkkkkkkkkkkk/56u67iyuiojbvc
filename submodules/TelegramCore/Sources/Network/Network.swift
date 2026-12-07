@@ -585,9 +585,10 @@ func initializedNetwork(accountId: AccountRecordId, arguments: NetworkInitializa
                 let useNetworkFramework: Bool
                 if let customValue = networkSettings.useNetworkFramework {
                     useNetworkFramework = customValue
-                } else if arguments.useBetaFeatures {
-                    useNetworkFramework = true
                 } else {
+                    // GHOST: A sideloaded build is not automatically a network-experiment build.
+                    // Keep the stable TCP transport by default; Network.framework remains opt-in
+                    // through the explicit useNetworkFramework setting.
                     useNetworkFramework = false
                 }
                 
