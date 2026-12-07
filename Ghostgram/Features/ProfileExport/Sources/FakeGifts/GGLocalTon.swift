@@ -27,7 +27,14 @@ enum GGLocalTon {
     /// Main thread, before `GGHookRegistry.freeze()`.
     static func register() {
         GGStarsHooks.displayedTonBalance.register({ _ in
-            return GGLocalTon.balance.value.map { StarsAmount(value: $0, nanos: 0) }
+            // `StarsAmount.value` is whole units, `.nanos` the 0...999_999_999 fraction (same split
+            // Telegram's own formatters assume, down to `Int32(starsAmount.value)` with no bounds
+            // check) — never the raw nano-TON count, which overflows that cast past ~2.1 whole TON.
+            return GGLocalTon.balance.value.map { nanoTon in
+                let whole = nanoTon / GGLocalTon.nanoPerTon
+                let fraction = Int32(nanoTon % GGLocalTon.nanoPerTon)
+                return StarsAmount(value: whole, nanos: fraction)
+            }
         })
         GGLocalTon.settingDisposable = (GGLocalTon.balance.signal
         |> distinctUntilChanged).start(next: { _ in
