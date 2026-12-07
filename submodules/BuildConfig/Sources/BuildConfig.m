@@ -196,7 +196,11 @@ API_AVAILABLE(ios(10))
 }
 
 - (bool)isICloudEnabled {
-    return APP_CONFIG_IS_ICLOUD_ENABLED;
+    // CloudData uses CKContainer.default(), which is provisioned for Telegram's
+    // original bundle identifier. Re-signed Ghostgram builds use a different ID
+    // (for example, ph.telegra.Telegraph.<suffix>) and must not access that container.
+    NSString *bundleIdentifier = [NSBundle mainBundle].bundleIdentifier;
+    return APP_CONFIG_IS_ICLOUD_ENABLED && [bundleIdentifier isEqualToString:@"ph.telegra.Telegraph"];
 }
 
 - (bool)isSiriEnabled {
