@@ -43,10 +43,17 @@ func ggDisplayedStarsState(_ state: StarsContext.State, ton: Bool) -> StarsConte
 }
 
 /// GHOST hook target: `StarsContextImpl.init`. `republish` runs on the main queue after
-/// `GGStarsHooks.invalidate()`. Nil — nothing subscribed — while no feature changes
+/// `GGStarsHooks.invalidate()`. Nil — nothing subscribed — for TON and while no feature changes
 /// the shown balance.
+///
+/// TON stays unsubscribed here on purpose: `AccountContextImpl.init` builds a TON `StarsContext`
+/// for every account at launch (`self.tonContext = engine.payments.peerTonContext()`), so this
+/// would be the first-ever call of this path for `ton == true` on every cold start. A TON balance
+/// still shows the fake amount — `ggDisplayedStarsState` applies `displayedTonBalance` whenever the
+/// state is read or re-published — it just will not force an immediate refresh of an open TON
+/// screen the moment the setting changes; next read of the balance already shows it.
 func ggObserveStarsBalanceInvalidation(ton: Bool, _ republish: @escaping () -> Void) -> Disposable? {
-    if (ton ? GGStarsHooks.displayedTonBalance : GGStarsHooks.displayedBalance).isEmpty {
+    if ton || GGStarsHooks.displayedBalance.isEmpty {
         return nil
     }
     return ggStarsBalanceInvalidations.signal().start(next: { _ in
